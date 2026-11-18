@@ -14,21 +14,10 @@ import {SCENE_STARTS} from '../../src/theme';
 // keeps it honest even if a player event is ever missed.
 function loadStored() {
   try {
-    return proxied(JSON.parse(sessionStorage.getItem('wrappedfm-data') || 'null')?.data ?? null);
+    return JSON.parse(sessionStorage.getItem('wrappedfm-data') || 'null')?.data ?? null;
   } catch {
     return null;
   }
-}
-
-// googlevideo stream URLs are same-IP and Range-only: route them through the
-// same-origin /api/audio proxy. Local demo files pass through untouched.
-function proxied(d) {
-  if (!d) return d;
-  const px = (u) => (typeof u === 'string' && u.startsWith('https://')
-    ? `/api/audio?u=${encodeURIComponent(u)}` : u);
-  for (const t of d.topTracks ?? []) t.audio = px(t.audio);
-  for (const a of d.topArtists ?? []) a.audio = px(a.audio);
-  return d;
 }
 
 function App() {
@@ -127,7 +116,8 @@ function App() {
     // Fresh data after the player mounted (regenerate / demo swap): swap the
     // payload and remount, resetting the tap-to-play state for the new run.
     const onData = (ev) => {
-      const next = proxied(ev?.detail?.data ?? null);
+      // JioSaavn CDN URLs play directly — no proxy rewrite needed.
+      const next = ev?.detail?.data ?? null;
       if (!next) return;
       stateRef.current.seen = false;
       stateRef.current.playing = false;
