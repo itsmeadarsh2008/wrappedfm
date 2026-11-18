@@ -14,10 +14,21 @@ import {SCENE_STARTS} from '../../src/theme';
 // keeps it honest even if a player event is ever missed.
 function loadStored() {
   try {
-    return JSON.parse(sessionStorage.getItem('wrappedfm-data') || 'null')?.data ?? null;
+    return proxied(JSON.parse(sessionStorage.getItem('wrappedfm-data') || 'null')?.data ?? null);
   } catch {
     return null;
   }
+}
+
+// googlevideo stream URLs are same-IP and Range-only: route them through the
+// same-origin /api/audio proxy. Local demo files pass through untouched.
+function proxied(d) {
+  if (!d) return d;
+  const px = (u) => (typeof u === 'string' && u.startsWith('https://')
+    ? `/api/audio?u=${encodeURIComponent(u)}` : u);
+  for (const t of d.topTracks ?? []) t.audio = px(t.audio);
+  for (const a of d.topArtists ?? []) a.audio = px(a.audio);
+  return d;
 }
 
 function App() {
