@@ -90,6 +90,11 @@ typings/
 # Nuxt.js build / generate output
 .nuxt
 dist
+out
+public/art
+public/audio
+tools/jiosaavn/.venv
+tools/jiosaavn/__pycache__
 
 # Gatsby files
 .cache/
