@@ -2,7 +2,7 @@ import type {WrappedData} from './types';
 
 // Rich offline demo for itsmeadarsh-shaped listening.
 // Replace by running: LASTFM_USER=itsmeadarsh LASTFM_API_KEY=xxx npm run fetch
-// then: npm run fetch:media  (correct album art + preview clips via InnerTube)
+// then: npm run fetch:saavn   (correct album art + preview clips via JioSaavn)
 // which writes public/wrapped.json (passed as Remotion props at render).
 // Art/audio paths below point at the local public/ files so the demo renders
 // fully offline — covers, handwritten chapters and the five-track mixtape.
