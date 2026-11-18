@@ -154,7 +154,7 @@ body.locked { overflow: hidden; }
   background: linear-gradient(#000a, transparent);
   color: var(--paper);
 }
-#close, #fs-story {
+#close {
   background: transparent;
   border: 2px solid var(--paper);
   color: var(--paper);
@@ -162,7 +162,6 @@ body.locked { overflow: hidden; }
   padding: 6px 14px;
   font-size: 16px;
 }
-.story-btns { display: flex; gap: 10px; }
 #donate { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 #donate > p { margin: 0 0 2px; }
 .don-row { display: flex; align-items: center; gap: 8px; }

@@ -319,22 +319,6 @@ $('close').addEventListener('click', () => {
   window.dispatchEvent(new CustomEvent('wrappedfm:stop'));
   show(landing);
 });
-/* Fullscreen toggle for the story and end screens. */
-async function toggleFullscreen() {
-  try {
-    if (document.fullscreenElement) await document.exitFullscreen();
-    else if (document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen();
-  } catch { /* denied or unsupported — stay put */ }
-}
-function syncFsButtons() {
-  const on = !!document.fullscreenElement;
-  for (const b of document.querySelectorAll('.fs-toggle')) {
-    b.setAttribute('aria-pressed', String(on));
-    if (b.id === 'fs-end') b.textContent = on ? '⤢ Exit fullscreen' : '⤢ Fullscreen';
-  }
-}
-for (const b of document.querySelectorAll('.fs-toggle')) b.addEventListener('click', toggleFullscreen);
-document.addEventListener('fullscreenchange', syncFsButtons);
 /* Donation address copy buttons. */
 for (const b of document.querySelectorAll('[data-copy]')) {
   b.addEventListener('click', async () => {
