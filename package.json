@@ -7,11 +7,11 @@
     "start": "remotion studio",
     "build": "tsc --noEmit",
     "fetch": "node scripts/fetch-lastfm.mjs",
-    "fetch:saavn": "NODE_OPTIONS=--openssl-legacy-provider node scripts/fetch-saavn.mjs",
+    "fetch:itunes": "node scripts/fetch-itunes.mjs",
     "render": "remotion render WrappedFilm out/wrapped-itsmeadarsh.mp4 --props=./public/wrapped.json",
     "render:demo": "remotion render WrappedFilm out/wrapped-demo.mp4",
     "still": "remotion still WrappedFilm out/still.png --frame=320",
-    "web": "NODE_OPTIONS=--openssl-legacy-provider node web/server.mjs",
+    "web": "node web/server.mjs",
     "web:build": "node web/build-player.mjs"
   },
   "dependencies": {
