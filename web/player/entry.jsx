@@ -33,7 +33,10 @@ function proxied(d) {
 
 function App() {
   const ref = useRef(null);
-  const [data] = useState(loadStored);
+  const [data, setData] = useState(loadStored);
+  // Bumps every time new data arrives so the Player remounts even when the
+  // username is unchanged (a fresh generate must never replay stale audio).
+  const [ver, setVer] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [flash, setFlash] = useState(false);
   const [blocked, setBlocked] = useState(false);
@@ -121,8 +124,28 @@ function App() {
     const stop = () => {
       ref.current?.pause();
     };
+    // Fresh data after the player mounted (regenerate / demo swap): swap the
+    // payload and remount, resetting the tap-to-play state for the new run.
+    const onData = (ev) => {
+      const next = proxied(ev?.detail?.data ?? null);
+      if (!next) return;
+      stateRef.current.seen = false;
+      stateRef.current.playing = false;
+      setPlaying(false);
+      setFlash(false);
+      setBlocked(false);
+      setData(next);
+      setVer((v) => v + 1);
+      // Same blocked-autoplay grace as first mount: if the remounted player
+      // still isn't playing a few seconds in, say so instead of sitting
+      // on a silent frame.
+      setTimeout(() => {
+        if (!stateRef.current.playing && !stateRef.current.seen) setBlocked(true);
+      }, 2800);
+    };
     window.addEventListener('wrappedfm:replay', replay);
     window.addEventListener('wrappedfm:stop', stop);
+    window.addEventListener('wrappedfm:data', onData);
     window.__playerReady = true;
     return () => {
       clearTimeout(hideTimer.current);
@@ -137,6 +160,7 @@ function App() {
       }
       window.removeEventListener('wrappedfm:replay', replay);
       window.removeEventListener('wrappedfm:stop', stop);
+      window.removeEventListener('wrappedfm:data', onData);
     };
   }, []);
 
@@ -145,7 +169,7 @@ function App() {
     <div style={{position: 'relative', width: '100%', height: '100%'}}>
       <Player
         ref={ref}
-        key={data.user || 'anon'}
+        key={`${data.user || 'anon'}-${ver}`}
         component={WrappedFilm}
         inputProps={{data}}
         durationInFrames={FILM_META.durationInFrames}
