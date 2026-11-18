@@ -1,5 +1,5 @@
 # WrappedFM web: one process, no database. Needs outbound internet
-# (Last.fm, JioSaavn) and env (LASTFM_API_KEY). No GPU required.
+# (Last.fm, YouTube InnerTube) and env (LASTFM_API_KEY). No GPU required.
 FROM node:22-bookworm-slim
 
 # ffmpeg decodes cover art for the film palette; ca-certificates for TLS.
@@ -15,7 +15,6 @@ COPY . .
 RUN npm run web:build
 
 ENV NODE_ENV=production \
-  PORT=3300 \
-  NODE_OPTIONS=--openssl-legacy-provider
+  PORT=3300
 EXPOSE 3300
 CMD ["node", "web/server.mjs"]
