@@ -116,7 +116,7 @@ function App() {
     // Fresh data after the player mounted (regenerate / demo swap): swap the
     // payload and remount, resetting the tap-to-play state for the new run.
     const onData = (ev) => {
-      // JioSaavn CDN URLs play directly — no proxy rewrite needed.
+      // Apple Music previews play directly off Apple's CDN — no proxy needed.
       const next = ev?.detail?.data ?? null;
       if (!next) return;
       stateRef.current.seen = false;
