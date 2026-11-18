@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Player} from '@remotion/player';
 import {WrappedFilm, FILM_META} from '../../src/WrappedFilm';
@@ -26,6 +26,20 @@ function App() {
   // Bumps every time new data arrives so the Player remounts even when the
   // username is unchanged (a fresh generate must never replay stale audio).
   const [ver, setVer] = useState(0);
+  // Attaches play/pause/ended listeners to whichever Player instance is
+  // mounted. The mount effect captures only the first instance, so without
+  // this a remount would leave the new Player unobserved: no end screen,
+  // no pause button — just a film that replays when poked.
+  const attachRef = useRef(null);
+  const setPlayer = useCallback((instance) => {
+    ref.current = instance;
+    attachRef.current?.(instance);
+  }, []);
+  // Fired once per run when the film reaches its final frame, however it
+  // gets there: native 'ended', a pause landing exactly on the end, or a
+  // buffering stall resolving there. Without this backstop the story sits
+  // at 100% with a play button that just replays on tap.
+  const endFired = useRef(false);
   const [playing, setPlaying] = useState(false);
   const [flash, setFlash] = useState(false);
   const [blocked, setBlocked] = useState(false);
@@ -82,23 +96,50 @@ function App() {
       showButton();
     };
     const onEnded = () => {
+      if (endFired.current) return;
+      endFired.current = true;
       stateRef.current.playing = false;
       setPlaying(false);
       showButton();
       window.dispatchEvent(new CustomEvent('wrappedfm:ended'));
     };
     const sync = () => {
-      const p = !!ref.current?.isPlaying();
-      if (p === stateRef.current.playing) return;
+      let p = false;
+      let frame = 0;
+      try {
+        p = !!ref.current?.isPlaying();
+        frame = ref.current?.getCurrentFrame() ?? 0;
+      } catch { /* player mid-remount */ }
+      const lastFrame = FILM_META.durationInFrames - 1;
+      // Rewound (replay, chapter jump back) → re-arm for the next finish.
+      if (frame < lastFrame - 1) endFired.current = false;
+      if (p === stateRef.current.playing) {
+        if (!p && !endFired.current && frame >= lastFrame) onEnded();
+        return;
+      }
       if (p) onPlay();
-      else onPause();
+      else {
+        onPause();
+        if (!endFired.current && frame >= lastFrame) onEnded();
+      }
     };
-    const player = ref.current;
-    if (player) {
-      player.addEventListener('play', onPlay);
-      player.addEventListener('pause', onPause);
-      player.addEventListener('ended', onEnded);
-    }
+    let live = null;
+    const attach = (instance) => {
+      if (live) {
+        live.removeEventListener('play', onPlay);
+        live.removeEventListener('pause', onPause);
+        live.removeEventListener('ended', onEnded);
+        live = null;
+      }
+      if (instance) {
+        instance.addEventListener('play', onPlay);
+        instance.addEventListener('pause', onPause);
+        instance.addEventListener('ended', onEnded);
+        live = instance;
+      }
+    };
+    attachRef.current = attach;
+    attach(ref.current);
     const poll = setInterval(sync, 400);
     // Audible autoplay needs a recent user gesture; after a minute-long
     // fetch there usually isn't one. If nothing is playing a few seconds
@@ -119,6 +160,7 @@ function App() {
       // Apple Music previews play directly off Apple's CDN — no proxy needed.
       const next = ev?.detail?.data ?? null;
       if (!next) return;
+      endFired.current = false;
       stateRef.current.seen = false;
       stateRef.current.playing = false;
       setPlaying(false);
@@ -143,10 +185,11 @@ function App() {
       clearInterval(poll);
       clearTimeout(blockTimer);
       delete window.__playerReady;
-      if (player) {
-        player.removeEventListener('play', onPlay);
-        player.removeEventListener('pause', onPause);
-        player.removeEventListener('ended', onEnded);
+      attachRef.current = null;
+      if (live) {
+        live.removeEventListener('play', onPlay);
+        live.removeEventListener('pause', onPause);
+        live.removeEventListener('ended', onEnded);
       }
       window.removeEventListener('wrappedfm:replay', replay);
       window.removeEventListener('wrappedfm:stop', stop);
@@ -158,7 +201,7 @@ function App() {
   return (
     <div style={{position: 'relative', width: '100%', height: '100%'}}>
       <Player
-        ref={ref}
+        ref={setPlayer}
         key={`${data.user || 'anon'}-${ver}`}
         component={WrappedFilm}
         inputProps={{data}}
