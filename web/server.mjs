@@ -1,6 +1,5 @@
 // WrappedFM web server — enter a Last.fm username, get an animated wrapped.
 // Zero dependencies, plain node:http. Serves web/public and exposes:
-//   GET /api/demo                  instant demo payload (no username needed)
 //   GET /api/wrapped?user=NAME      SSE stream: stage events, then done/error
 //   GET /api/img?u=URL              image proxy (iTunes/Last.fm art for canvas)
 // Run: npm run web
@@ -557,7 +556,7 @@ function serveStatic(req, res) {
 const server = createServer(async (req, res) => {
   try {
     const u = new URL(req.url, 'http://x');
-    // Remotion render assets (demo payload references art/*.jpg, audio/*.m4a).
+    // Remotion render assets (local render payloads reference art/*.jpg, audio/*.m4a).
     if (u.pathname === '/art/' || u.pathname.startsWith('/art/') ||
         u.pathname === '/audio/' || u.pathname.startsWith('/audio/')) {
       const rel = decodeURIComponent(u.pathname.slice(1));
@@ -569,11 +568,6 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, {'Content-Type': MIME[extname(file)] || 'application/octet-stream',
         'Cache-Control': 'public, max-age=3600'});
       createReadStream(file).pipe(res);
-      return;
-    }
-    if (u.pathname === '/api/demo') {
-      res.writeHead(200, {'Content-Type': 'application/json'});
-      res.end(readFileSync(join(ROOT, 'demo.json')));
       return;
     }
     if (u.pathname === '/api/img') {
