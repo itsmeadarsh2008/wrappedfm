@@ -19,8 +19,44 @@ function show(elm) {
 let DATA = null;
 let CACHED = false;
 
+/* Spoiler-free satire while the pipeline works: shuffles every few seconds,
+   never names anything from your library. */
+const QUIPS = [
+  'Rome wasn’t built in a day… and neither was your taste.',
+  'Counting scrobbles. Judging none. Okay, judging a little.',
+  'Your guilty pleasures are safe with us. Probably.',
+  'Polishing your top 5 like they pay rent.',
+  'Opening a year’s worth of 2am decisions…',
+  'Sorting your phases — every single one of them.',
+  'That one song you played 200 times and told no one about? Found it.',
+  'Teaching the charts to read.',
+  'Converting questionable decisions into beautiful graphs.',
+  'Your repeat button called — it wants a credit.',
+  'Bribing the genres to sit still for the radar.',
+  'This is taking a while because your taste is… extensive.',
+  'Yes, February really happened.',
+  'Almost there — the receipt printer is warming up.',
+];
+let quipTimer = null;
+function startQuips() {
+  stopQuips();
+  const el = $('quip');
+  if (!el) return;
+  const pool = [...QUIPS];
+  const say = () => {
+    if (!pool.length) pool.push(...QUIPS);
+    el.textContent = pool.splice(Math.floor(Math.random() * pool.length), 1)[0];
+  };
+  say();
+  quipTimer = setInterval(say, 4000);
+}
+function stopQuips() {
+  if (quipTimer) { clearInterval(quipTimer); quipTimer = null; }
+}
+
 function loadWrapped(user, period) {
   return new Promise((resolve, reject) => {
+    startQuips();
     const es = new EventSource(`/api/wrapped?user=${encodeURIComponent(user)}&period=${encodeURIComponent(period)}`);
     const stageEl = $('stage');
     // Spoiler-free loader copy: phases only, never names, plus a real bar.
@@ -47,6 +83,7 @@ function loadWrapped(user, period) {
     });
     es.addEventListener('done', (ev) => {
       es.close();
+      stopQuips();
       try {
         const body = JSON.parse(ev.data);
         resolve({data: body.data, cached: !!body.cached});
@@ -54,13 +91,14 @@ function loadWrapped(user, period) {
     });
     es.addEventListener('error', (ev) => {
       es.close();
+      stopQuips();
       let msg = 'Something broke — is the username right?';
       try { const d = JSON.parse(ev.data); if (d && d.error) msg = d.error; } catch { /* keep default */ }
       reject(new Error(msg));
     });
     setTimeout(() => {
       try {
-        if (es.readyState !== EventSource.CLOSED) { es.close(); reject(new Error('Timed out — try again?')); }
+        if (es.readyState !== EventSource.CLOSED) { es.close(); stopQuips(); reject(new Error('Timed out — try again?')); }
       } catch { /* ignore */ }
     }, 1000 * 60 * 8);
   });
@@ -82,6 +120,7 @@ function applyPalette(palette) {
 
 function beginStory() {
   if (!DATA) return;
+  stopQuips();
   applyPalette(DATA.palette);
   try {
     sessionStorage.setItem('wrappedfm-data', JSON.stringify({data: DATA}));
@@ -130,6 +169,7 @@ $('go').addEventListener('submit', async (ev) => {
 
 $('demo').addEventListener('click', async () => {
   setError('');
+  startQuips();
   show(loading);
   $('stage').textContent = 'Loading demo…';
   const lf2 = $('loadfill');
@@ -140,6 +180,7 @@ $('demo').addEventListener('click', async () => {
     DATA = (await r.json()).data;
     CACHED = false;
   } catch {
+    stopQuips();
     show(landing);
     setError('Demo failed to load.');
     return;

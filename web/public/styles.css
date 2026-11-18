@@ -77,6 +77,7 @@ button.ghost { background: transparent; box-shadow: none; font-size: 16px; }
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 #stage { text-align: center; min-height: 22px; }
+#quip { text-align: center; min-height: 40px; max-width: 420px; font-style: italic; }
 #loadbar { height: 8px; border: 2px solid var(--ink); border-radius: 6px; overflow: hidden; margin: 6px 0 2px; }
 #loadfill { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 4px; transition: width .4s ease; }
 
