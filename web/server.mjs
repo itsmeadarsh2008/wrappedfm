@@ -2,14 +2,13 @@
 // Zero dependencies, plain node:http. Serves web/public and exposes:
 //   GET /api/demo                  instant demo payload (no username needed)
 //   GET /api/wrapped?user=NAME      SSE stream: stage events, then done/error
-//   GET /api/img?u=URL              image proxy (JioSaavn/Last.fm art)
-// Run: npm run web   (sets NODE_OPTIONS=--openssl-legacy-provider for DES)
+//   GET /api/img?u=URL              image proxy (iTunes/Last.fm art for canvas)
+// Run: npm run web
 
 import {createServer} from 'node:http';
 import {readFileSync, existsSync, createReadStream} from 'node:fs';
 import {join, extname, normalize} from 'node:path';
 import {spawnSync} from 'node:child_process';
-import crypto from 'node:crypto';
 
 const ROOT = new URL('./public/', import.meta.url).pathname;
 const PORT = Number(process.env.PORT || 3300);
@@ -30,7 +29,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const toNum = (v) => Number(String(v ?? '0').replace(/,/g, '')) || 0;
 const words = (s) =>
   String(s || '').toLowerCase().replace(/[&×✕]/g, ' ')
-    .replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean);
+    // Keep CJK + hangul so Japanese/Korean/Chinese titles match word-wise.
+    .replace(/[^a-z0-9 \u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/g, ' ')
+    .split(/\s+/).filter(Boolean);
 const sanitizeQuery = (s) => String(s || '').replace(/[&]/g, ' and ')
   .replace(/[×✕]/g, ' ').replace(/\s+/g, ' ').trim();
 const queryVariants = (title, artist) => {
@@ -39,22 +40,7 @@ const queryVariants = (title, artist) => {
   return [...new Set([`${title} ${a0}`, `${title}`, first ? `${title} ${first}` : `${title}`])]
     .map((s) => s.trim()).filter(Boolean);
 };
-const big500 = (u) => String(u || '').replace(/150x150/g, '500x500').replace(/50x50/g, '500x500');
-const unesc = (s) => String(s ?? '').replace(/&quot;/g, "'").replace(/&amp;/g, '&').replace(/&#039;/g, "'");
-const UA = {'User-Agent': 'Mozilla/5.0', Referer: 'https://www.jiosaavn.com/'};
-
-async function fetchJson(url, timeoutMs = 30000) {
-  const ctl = new AbortController();
-  const t = setTimeout(() => ctl.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {headers: UA, signal: ctl.signal});
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const text = await res.text();
-    return JSON.parse(text.replace(/\(From "([^"]+)"\)/g, "(From '$1')"));
-  } finally {
-    clearTimeout(t);
-  }
-}
+const UA = {'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'};
 
 async function mapLimited(items, fn, {batch = 5, pause = 140} = {}) {
   const out = [];
@@ -213,22 +199,83 @@ async function buildWrapped(user, apiKey, period, onStage) {
   };
 }
 
-// ── JioSaavn direct (art + playable audio URLs, no downloads) ─────────────
-const AC = 'https://www.jiosaavn.com/api.php?__call=autocomplete.get&_format=json&_marker=0&cc=in&includeMetaTags=1&query=';
-const SD = 'https://www.jiosaavn.com/api.php?__call=song.getDetails&cc=in&_marker=0%3F_marker%3D0&_format=json&pids=';
+// ── Apple Music via the keyless iTunes Search API ─────────────────────────
+// No auth, no token: one search call returns candidates with cover art AND
+// 30s preview URLs inline. The official Apple Music API needs a paid
+// developer membership + JWT, so this public endpoint is the right source.
+//   search (entity=song)  → tracks with artworkUrl100 + previewUrl
+//   search (entity=album) → albums with artworkUrl100
+// Previews allow plain GETs from anywhere (CORS *), so the browser plays
+// them straight off Apple's CDN — no proxy needed.
+const ITUNES = 'https://itunes.apple.com/search';
+const ITUNES_CC = 'US';
 
-function decryptUrl(enc) {
-  const d = crypto.createDecipheriv('des-ecb', Buffer.from('38346591', 'utf8'), null);
-  d.setAutoPadding(true);
-  return d.update(Buffer.from(String(enc).trim(), 'base64'), undefined, 'utf8') + d.final('utf8');
+async function itunes(entity, term, timeoutMs = 25000) {
+  const url = `${ITUNES}?${new URLSearchParams({term, media: 'music', entity, limit: '25', country: ITUNES_CC})}`;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {headers: {'User-Agent': UA['User-Agent']}, signal: ctl.signal});
+      if (res.status === 403 || res.status === 429) {
+        clearTimeout(t);
+        await sleep(2500);
+        continue;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    } catch (e) {
+      if (attempt >= 2) throw e;
+      await sleep(900 * (attempt + 1));
+    } finally {
+      clearTimeout(t);
+    }
+  }
 }
-function mediaFromDetails(d) {
-  try {
-    if (!d?.encrypted_media_url) return d?.media_preview_url;
-    let url = decryptUrl(d.encrypted_media_url);
-    url = d['320kbps'] === 'true' ? url.replace('_96.mp4', '_320.mp4') : url.replace('_96.mp4', '_160.mp4');
-    return url;
-  } catch { return d?.media_preview_url; }
+
+const itunesArt = (u, size = 600) =>
+  typeof u === 'string' && u ? u.replace(/100x100bb\.jpg$/, `${size}x${size}bb.jpg`) : undefined;
+
+function itunesTrack(c) {
+  return {
+    id: c.trackId,
+    title: c.trackName ?? '',
+    artist: c.artistName ?? '',
+    credits: c.artistName ?? '',
+    album: c.collectionName ?? '',
+    image: itunesArt(c.artworkUrl100),
+    audio: typeof c.previewUrl === 'string' && c.previewUrl.startsWith('https://') ? c.previewUrl : undefined,
+    durationSec: Math.round((c.trackTimeMillis ?? 0) / 1000),
+  };
+}
+
+async function searchItunes(title, artist, entity) {
+  // Pool every variant: order shuffles run to run, and the right upload is
+  // sometimes only in variant 2 or 3. Dedupe, most-specific first.
+  const seen = new Set();
+  const items = [];
+  for (const q of queryVariants(title, artist)) {
+    try {
+      const data = await itunes(entity, sanitizeQuery(q));
+      for (const c of data?.results ?? []) {
+        const key = entity === 'song' ? (c.trackId ?? c.trackName) : (c.collectionId ?? c.collectionName);
+        if (key != null && !seen.has(key)) { seen.add(key); items.push(c); }
+      }
+      if (items.length >= 40) break;
+    } catch { /* next variant */ }
+  }
+  return items;
+}
+
+async function searchSongs(title, artist) {
+  return (await searchItunes(title, artist, 'song')).map(itunesTrack).filter((c) => c.id != null);
+}
+
+async function searchAlbums(title, artist) {
+  return (await searchItunes(title, artist, 'album'))
+    .map((c) => ({title: c.collectionName ?? '', artist: c.artistName ?? '',
+      credits: c.artistName ?? '', image: itunesArt(c.artworkUrl100)}))
+    .filter((c) => c.image);
 }
 
 async function fetchBytes(url, cap = 8 * 1024 * 1024) {
@@ -304,52 +351,52 @@ function distinctHex(cols) {
   }
   return out;
 }
-async function songDetailsByIds(ids) {
-  if (!ids.length) return [];
-  const data = await fetchJson(`${SD}${encodeURIComponent(ids.join(','))}`);
-  return ids.map((id) => data?.[id]).filter(Boolean).map((d) => ({
-    id: d.id, song: unesc(d.song), album: unesc(d.album),
-    singers: unesc(d.singers), primary_artists: unesc(d.primary_artists), music: unesc(d.music),
-    image: big500(d.image), media_url: mediaFromDetails(d),
-  }));
-}
-async function searchSongs(title, artist) {
-  let cands = [];
-  for (const q of queryVariants(title, artist)) {
-    const direct = await fetchJson(`${AC}${encodeURIComponent(sanitizeQuery(q))}`);
-    cands = direct?.songs?.data ?? [];
-    if (cands.length) break;
-  }
-  const detailed = await songDetailsByIds(cands.slice(0, 10).map((s) => s.id).filter(Boolean));
-  if (detailed.length) return detailed;
-  return cands.map((s) => ({song: unesc(s.title), album: unesc(s.album),
-    singers: unesc(s.more_info?.primary_artists ?? ''), primary_artists: '', music: '',
-    image: big500(s.image), media_url: undefined}));
-}
-async function searchAlbums(title, artist) {
-  let albums = [];
-  for (const q of queryVariants(title, artist)) {
-    const direct = await fetchJson(`${AC}${encodeURIComponent(sanitizeQuery(q))}`);
-    albums = direct?.albums?.data ?? [];
-    if (albums.length) break;
-  }
-  return albums.map((a) => ({title: unesc(a.title),
-    artist: unesc(a.subtitle ?? a.music ?? ''), image: big500(a.image)}));
-}
 const DERIV = new Set(['karaoke','instrumental','tribute','cover','remix','sped','slowed','reverb','8d','lofi']);
+
+// "Stateside + Zara Larsson" on Last.fm is just "Stateside" on the provider,
+// with Zara in the credits. The core before a collab/feat marker is what's
+// required; the rest must still show up in the title or credits.
+function splitTitleCore(title) {
+  let core = String(title || ''), extra = '';
+  const plus = core.split(/\s+[+×✕]\s+/);
+  if (plus.length > 1) { core = plus[0]; extra += ' ' + plus.slice(1).join(' '); }
+  const feat = core.split(/\s*[([]\s*(?:feat\.?|ft\.?|featuring)\b/i);
+  if (feat.length > 1) { extra += ' ' + feat.slice(1).join(' '); core = feat[0]; }
+  else {
+    const f2 = core.split(/\s+(?:feat\.?|ft\.?|featuring)\b/i);
+    if (f2.length > 1) { extra += ' ' + f2.slice(1).join(' '); core = f2[0]; }
+  }
+  core = core.replace(/[([]\s*$/, '').trim();
+  if (!core) core = String(title || '');
+  return {core, extra};
+}
+
 function scoreSong(wantTitle, wantArtist, wantAlbum, cand) {
-  const tw = words(wantTitle), cw = words(cand.song || cand.title);
+  const {core, extra} = splitTitleCore(wantTitle);
+  const tw = words(core);
+  // A provider version field ("Remaster", "feat. X") joins the title words.
+  const cw = words(`${cand.title} ${cand.version ?? ''}`);
   if (!tw.length) return 0;
   if (tw.filter((w) => cw.includes(w)).length / tw.length < 1) return 0;
-  const hay = words([cand.singers, cand.primary_artists, cand.music].filter(Boolean).join(' '));
+  const hay = words(cand.credits ?? cand.artist);
   const aw = words(wantArtist);
   const artistHit = aw.length ? aw.filter((w) => hay.includes(w)).length / aw.length : 0;
+  // The collab/feat tail must show up somewhere (title or credits), or a
+  // same-artist wrong song with a one-word core would slip through the gate.
+  const extraW = words(extra);
+  if (extraW.length) {
+    const pool = new Set([...cw, ...hay]);
+    const cov = extraW.filter((w) => pool.has(w)).length / extraW.length;
+    if (cov < 0.5) return 0.2;
+  }
   const a1 = words(wantAlbum), a2 = words(cand.album);
   const albumHit = wantAlbum && a1.length ? a1.filter((w) => a2.includes(w)).length / a1.length : 0;
   let score = 0.5 + artistHit * 0.28 + albumHit * 0.22;
   const wantW = new Set(tw);
   if (cw.some((w) => !wantW.has(w) && DERIV.has(w))) score -= 0.4;
   score -= Math.min(0.12, Math.max(0, cw.length - tw.length - 2) * 0.02);
+  // Skip absurdly long uploads unless the title asks for one.
+  if ((cand.durationSec ?? 0) > 900 && !/mix|loop|hour|sleep/i.test(wantTitle)) score -= 0.3;
   return score;
 }
 
@@ -374,20 +421,29 @@ async function enrich(data, onStage) {
     const t = data.topTracks[i];
     try {
       const list = await searchSongs(t.title, t.artist);
-      const ranked = list.slice(0, 15)
+      const ranked = list
         .map((c) => ({c, s: scoreSong(t.title, t.artist, t.album, c)}))
         .filter((x) => x.s >= 0.6)
         .sort((a, b) => b.s - a.s);
       const pick = ranked.find(({c}) => !c.image || claimArt(c.image, t.album)) ?? ranked[0] ?? null;
       if (pick) {
         if (pick.c.image) t.art = pick.c.image;
-        if (pick.c.media_url && i < 12) t.audio = pick.c.media_url;
+        // Preview URLs arrive inline with search results: the chapters the
+        // mixtape actually plays (first 12) take the best match that has one.
+        if (i < 12) {
+          const sounding = [pick, ...ranked.slice(0, 3)].find(({c}) => c.audio);
+          if (sounding) t.audio = sounding.c.audio;
+          else console.error(`[itunes] no audio: ${t.title} — ${t.artist}`);
+        }
       }
       if (!t.art && t.lfmImage) {
         t.art = t.lfmImage;
         claimArt(t.lfmImage, t.album);
       }
-    } catch { if (!t.art && t.lfmImage) t.art = t.lfmImage; }
+    } catch (e) {
+      if (!t.art && t.lfmImage) t.art = t.lfmImage;
+      console.error(`[itunes] search failed: ${t.title} — ${t.artist} (${String(e.message || e).slice(0, 100)})`);
+    }
     tick();
   }
   for (let i = 0; i < data.topAlbums.length; i++) {
@@ -396,9 +452,9 @@ async function enrich(data, onStage) {
       const cands = await searchAlbums(a.title, a.artist);
       const aw = words(a.artist), tw = words(a.title);
       const hits = cands.filter((c) => {
-        const cw = words(c.title);
+        const cw = words(`${c.title} ${c.version ?? ''}`);
         return tw.length > 0 && tw.every((w) => cw.includes(w)) &&
-          (aw.length ? aw.some((w) => words(c.artist).includes(w)) : true);
+          (aw.length ? aw.some((w) => words(c.credits ?? c.artist).includes(w)) : true);
       });
       const hit = hits.find((c) => !c.image || claimArt(c.image, a.title)) ?? hits[0];
       a.art = hit?.image ?? a.lfmImage;
@@ -475,7 +531,7 @@ const inflight = new Map(); // key -> Promise
 const listeners = new Map(); // key -> Set<send> for live SSE stage events
 // Bump when the payload shape grows (palette, …) so older cached payloads
 // never serve: they would render with missing features.
-const CACHE_V = 'pal2';
+const CACHE_V = 'itunes1';
 const cacheKey = (user, period) => `${user.toLowerCase()}|${period}|${CACHE_V}`;
 const TTL = 30 * 60 * 1000;
 const PERIODS = new Set(['12month']);
@@ -522,7 +578,7 @@ const server = createServer(async (req, res) => {
     }
     if (u.pathname === '/api/img') {
       const target = u.searchParams.get('u') || '';
-      const okHost = /^https:\/\/(c\.saavncdn\.com|www\.jiosaavn\.com|lastfm-img\.freetls\.fastly\.net|lastfm\.freetls\.fastly\.net|cdn[0-9]*\.last\.fm)/;
+      const okHost = /^https:\/\/(is[0-9]-ssl\.mzstatic\.com|lastfm-img\.freetls\.fastly\.net|lastfm\.freetls\.fastly\.net|cdn[0-9]*\.last\.fm)/;
       if (!okHost.test(target)) { res.writeHead(400); res.end('bad host'); return; }
       const ctl = new AbortController();
       const t = setTimeout(() => ctl.abort(), 20000);
