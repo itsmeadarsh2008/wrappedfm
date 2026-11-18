@@ -118,9 +118,32 @@ function applyPalette(palette) {
   } catch { /* keep default accent */ }
 }
 
+/* Decode every album/track cover before the film rolls so artwork never
+   pops in late. Fire-and-forget — the story starts immediately either way. */
+function preloadAssets(d) {
+  try {
+    const seen = new Set();
+    const arts = [];
+    for (const t of d.topTracks ?? []) {
+      if (typeof t.art === 'string' && t.art && !seen.has(t.art)) { seen.add(t.art); arts.push(t.art); }
+    }
+    for (const a of d.topAlbums ?? []) {
+      if (typeof a.art === 'string' && a.art && !seen.has(a.art)) { seen.add(a.art); arts.push(a.art); }
+    }
+    for (const u of arts) {
+      try {
+        const img = new Image();
+        img.decoding = 'async';
+        img.src = u;
+      } catch { /* one bad cover must not stop the rest */ }
+    }
+  } catch { /* preloading is best-effort */ }
+}
+
 function beginStory() {
   if (!DATA) return;
   stopQuips();
+  preloadAssets(DATA);
   applyPalette(DATA.palette);
   try {
     sessionStorage.setItem('wrappedfm-data', JSON.stringify({data: DATA}));
@@ -162,27 +185,6 @@ $('go').addEventListener('submit', async (ev) => {
   } catch (e) {
     show(landing);
     setError(e.message || 'Failed — check the username?');
-    return;
-  }
-  beginStory();
-});
-
-$('demo').addEventListener('click', async () => {
-  setError('');
-  startQuips();
-  show(loading);
-  $('stage').textContent = 'Loading demo…';
-  const lf2 = $('loadfill');
-  if (lf2) lf2.style.width = '30%';
-  try {
-    const r = await fetch('/api/demo');
-    if (!r.ok) throw new Error('demo failed');
-    DATA = (await r.json()).data;
-    CACHED = false;
-  } catch {
-    stopQuips();
-    show(landing);
-    setError('Demo failed to load.');
     return;
   }
   beginStory();
@@ -254,20 +256,30 @@ async function makeShareCard(d) {
   cx.fillRect(80, 530, 320, 14);
   cx.fillStyle = PAPER;
   cx.fillText(fitText(`@${d.user} · ${d.period}`, 34, 22, 600, '"IBM Plex Mono", monospace'), 80, 600);
-  const rows = [
-    ['#1 ARTIST', `${d.topArtists[0]?.name || '—'} · ${fmt(d.topArtists[0]?.playcount)} plays`],
-    ['#1 TRACK', `${d.topTracks[0]?.title || '—'} · ${d.topTracks[0]?.artist || ''}`],
-    ['TIME IN', `${fmt(d.totalMinutes)} minutes · ${fmt(d.totalScrobbles)} scrobbles`],
-  ];
-  let y = 760;
-  for (const [k, v] of rows) {
+  const genre = d.topGenres?.[0];
+  const genreShare = d.stats?.topGenreSharePct;
+  const label = (k, yPos) => {
     cx.fillStyle = accent;
     cx.font = '700 30px "IBM Plex Mono", monospace';
-    cx.fillText(k, 80, y);
+    cx.fillText(k, 80, yPos);
+  };
+  const value = (v, yPos, size = 52) => {
     cx.fillStyle = PAPER;
-    cx.fillText(fitText(v, 52, 30, 800, '"Bricolage Grotesque", sans-serif'), 78, y + 78);
-    y += 210;
-  }
+    cx.fillText(fitText(v, size, 30, 800, '"Bricolage Grotesque", sans-serif'), 78, yPos);
+  };
+  label('#1 ARTIST', 740);
+  value(`${d.topArtists[0]?.name || '—'} · ${fmt(d.topArtists[0]?.playcount)} plays`, 818);
+  label('TOP TRACKS', 900);
+  (d.topTracks || []).slice(0, 3).forEach((t, i) => {
+    cx.fillStyle = PAPER;
+    const line = `${i + 1}. ${t.title || '—'} — ${t.artist || ''} · ${fmt(t.playcount)} plays`;
+    cx.font = '600 38px "IBM Plex Mono", monospace';
+    cx.fillText(fitText(line, 38, 24, 600, '"IBM Plex Mono", monospace'), 80, 950 + i * 54);
+  });
+  label('TOP GENRE', 1120);
+  value(genre ? `${genre.name} · ${genreShare ?? Math.round((genre.count / ((d.topGenres || []).reduce((a, g) => a + (g.count || 0), 0) || 1)) * 100)}% of your sound` : '—', 1198);
+  label('TIME IN', 1280);
+  value(`${fmt(d.totalMinutes)} minutes · ${fmt(d.totalScrobbles)} scrobbles`, 1358);
   const tiles = imgs.filter(Boolean).slice(0, 3);
   tiles.forEach((img, i) => {
     cx.drawImage(img, 80 + i * 320, 1400, 280, 280);
@@ -307,6 +319,36 @@ $('close').addEventListener('click', () => {
   window.dispatchEvent(new CustomEvent('wrappedfm:stop'));
   show(landing);
 });
+/* Fullscreen toggle for the story and end screens. */
+async function toggleFullscreen() {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else if (document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen();
+  } catch { /* denied or unsupported — stay put */ }
+}
+function syncFsButtons() {
+  const on = !!document.fullscreenElement;
+  for (const b of document.querySelectorAll('.fs-toggle')) {
+    b.setAttribute('aria-pressed', String(on));
+    if (b.id === 'fs-end') b.textContent = on ? '⤢ Exit fullscreen' : '⤢ Fullscreen';
+  }
+}
+for (const b of document.querySelectorAll('.fs-toggle')) b.addEventListener('click', toggleFullscreen);
+document.addEventListener('fullscreenchange', syncFsButtons);
+/* Donation address copy buttons. */
+for (const b of document.querySelectorAll('[data-copy]')) {
+  b.addEventListener('click', async () => {
+    const addr = b.dataset.copy || '';
+    try {
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(addr);
+      else throw new Error('no clipboard');
+      b.textContent = 'Copied';
+    } catch {
+      b.textContent = 'Select + copy';
+    }
+    setTimeout(() => { b.textContent = 'Copy'; }, 1600);
+  });
+}
 $('again').addEventListener('click', () => show(landing));
 window.addEventListener('wrappedfm:ended', () => {
   if (!DATA) return;

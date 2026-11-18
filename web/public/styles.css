@@ -154,7 +154,7 @@ body.locked { overflow: hidden; }
   background: linear-gradient(#000a, transparent);
   color: var(--paper);
 }
-#close {
+#close, #fs-story {
   background: transparent;
   border: 2px solid var(--paper);
   color: var(--paper);
@@ -162,6 +162,13 @@ body.locked { overflow: hidden; }
   padding: 6px 14px;
   font-size: 16px;
 }
+.story-btns { display: flex; gap: 10px; }
+#donate { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+#donate > p { margin: 0 0 2px; }
+.don-row { display: flex; align-items: center; gap: 8px; }
+.don-row span { flex-shrink: 0; font-size: 12px; min-width: 108px; }
+.don-row code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; opacity: .75; }
+.don-row button { padding: 6px 10px; font-size: 13px; flex-shrink: 0; }
 #story.story-full #player-wrap {
   flex: 1;
   min-height: 0;

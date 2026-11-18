@@ -21,7 +21,6 @@
       <input id="user" name="user" autocomplete="username" placeholder="knucklehead" required minlength="2" maxlength="40">
       <input type="hidden" id="period" name="period" value="12month">
       <button type="submit">Get my wrapped</button>
-      <button type="button" id="demo" class="ghost">Try the demo instead</button>
       <p id="form-error" class="error" hidden></p>
     </form>
   </section>
@@ -40,7 +39,10 @@
   <section id="story" class="screen story-full" hidden>
     <div id="story-top">
       <span class="brand">wrappedfm</span>
-      <button id="close" aria-label="Close story">✕</button>
+      <span class="story-btns">
+        <button id="fs-story" class="fs-toggle" aria-label="Fullscreen" aria-pressed="false">⤢</button>
+        <button id="close" aria-label="Close story">✕</button>
+      </span>
     </div>
     <div id="player-wrap"><div id="player-root"></div></div>
   </section>
@@ -52,7 +54,15 @@
     <p id="end-sub" class="mono"></p>
     <button id="share">Share card</button>
     <button id="replay">↻ Replay</button>
+    <button id="fs-end" class="fs-toggle ghost" aria-pressed="false">⤢ Fullscreen</button>
     <button id="again" class="ghost">Try another username</button>
+    <div id="donate">
+      <p class="mono dim">LIKE THE WRAPPED? FUEL THE NEXT ONE ↓</p>
+      <div class="don-row"><span class="mono">BNB · BEP-20</span><code>0xE0dcDc2f72970431Ab048f66B296ee89341F5F31</code><button data-copy="0xE0dcDc2f72970431Ab048f66B296ee89341F5F31">Copy</button></div>
+      <div class="don-row"><span class="mono">SOL · Solana</span><code>DRsMvhWLz46n7HLwXrE32sQGdymqCFxMZGi6vr68xY8g</code><button data-copy="DRsMvhWLz46n7HLwXrE32sQGdymqCFxMZGi6vr68xY8g">Copy</button></div>
+      <div class="don-row"><span class="mono">TRX · TRC-20</span><code>TQd7H6RzZGGg9f5Tshx6nULbZovpRHypCK</code><button data-copy="TQd7H6RzZGGg9f5Tshx6nULbZovpRHypCK">Copy</button></div>
+      <div class="don-row"><span class="mono">LTC · Litecoin</span><code>ltc1qrhyhmm0cv33zrjct4w4e8j9c6z6x50jtr7wdal</code><button data-copy="ltc1qrhyhmm0cv33zrjct4w4e8j9c6z6x50jtr7wdal">Copy</button></div>
+    </div>
   </section>
 </main>
 <script src="/app.js"></script>
