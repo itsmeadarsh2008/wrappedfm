@@ -2,15 +2,14 @@
 // Zero dependencies, plain node:http. Serves web/public and exposes:
 //   GET /api/demo                  instant demo payload (no username needed)
 //   GET /api/wrapped?user=NAME      SSE stream: stage events, then done/error
-//   GET /api/img?u=URL              image proxy (cover art for canvas use)
-//   GET /api/audio?u=URL            audio proxy (googlevideo needs Range + same-IP)
-// Run: npm run web
+//   GET /api/img?u=URL              image proxy (JioSaavn/Last.fm art)
+// Run: npm run web   (sets NODE_OPTIONS=--openssl-legacy-provider for DES)
 
 import {createServer} from 'node:http';
 import {readFileSync, existsSync, createReadStream} from 'node:fs';
 import {join, extname, normalize} from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {Readable} from 'node:stream';
+import crypto from 'node:crypto';
 
 const ROOT = new URL('./public/', import.meta.url).pathname;
 const PORT = Number(process.env.PORT || 3300);
@@ -31,9 +30,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const toNum = (v) => Number(String(v ?? '0').replace(/,/g, '')) || 0;
 const words = (s) =>
   String(s || '').toLowerCase().replace(/[&×✕]/g, ' ')
-    // Keep CJK + hangul so Japanese/Korean/Chinese titles match word-wise.
-    .replace(/[^a-z0-9 \u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/g, ' ')
-    .split(/\s+/).filter(Boolean);
+    .replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean);
 const sanitizeQuery = (s) => String(s || '').replace(/[&]/g, ' and ')
   .replace(/[×✕]/g, ' ').replace(/\s+/g, ' ').trim();
 const queryVariants = (title, artist) => {
@@ -42,7 +39,22 @@ const queryVariants = (title, artist) => {
   return [...new Set([`${title} ${a0}`, `${title}`, first ? `${title} ${first}` : `${title}`])]
     .map((s) => s.trim()).filter(Boolean);
 };
-const UA = {'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'};
+const big500 = (u) => String(u || '').replace(/150x150/g, '500x500').replace(/50x50/g, '500x500');
+const unesc = (s) => String(s ?? '').replace(/&quot;/g, "'").replace(/&amp;/g, '&').replace(/&#039;/g, "'");
+const UA = {'User-Agent': 'Mozilla/5.0', Referer: 'https://www.jiosaavn.com/'};
+
+async function fetchJson(url, timeoutMs = 30000) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {headers: UA, signal: ctl.signal});
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const text = await res.text();
+    return JSON.parse(text.replace(/\(From "([^"]+)"\)/g, "(From '$1')"));
+  } finally {
+    clearTimeout(t);
+  }
+}
 
 async function mapLimited(items, fn, {batch = 5, pause = 140} = {}) {
   const out = [];
@@ -201,145 +213,22 @@ async function buildWrapped(user, apiKey, period, onStage) {
   };
 }
 
-// ── InnerTube direct (YouTube/YouTube Music art + audio, no sidecar) ───────
-// Plain youtubei calls from Node — no server to deploy, no API key.
-//   search (WEB_REMIX) → candidates with videoId + cover art
-//   player (ANDROID)   → direct audio/mp4 stream URLs (no decipher needed)
-// googlevideo answers Range requests only, so audio always plays through
-// the /api/audio proxy (same-IP fetch + Range forwarding).
-const YT_KEY = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8';
-const MUSIC_CLIENT = {clientName: 'WEB_REMIX', clientVersion: '1.20231219.01.00', hl: 'en', gl: 'US'};
-const ANDROID_CLIENT = {clientName: 'ANDROID', clientVersion: '20.10.38', androidSdkVersion: 30, hl: 'en', gl: 'US'};
-// Standalone separator runs in the subtitle ("milet | & | MAN WITH A MISSION").
-const SEP_RUN = new Set(['•', '·', ',', ';', '&', '+', '×', '✕']);
+// ── JioSaavn direct (art + playable audio URLs, no downloads) ─────────────
+const AC = 'https://www.jiosaavn.com/api.php?__call=autocomplete.get&_format=json&_marker=0&cc=in&includeMetaTags=1&query=';
+const SD = 'https://www.jiosaavn.com/api.php?__call=song.getDetails&cc=in&_marker=0%3F_marker%3D0&_format=json&pids=';
 
-async function ytApi(endpoint, client, body, timeoutMs = 25000) {
-  // Retried: a burst of sequential calls occasionally trips a 429 or a
-  // reset, and one failed call must not cost a whole chapter its art/audio.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const ctl = new AbortController();
-    const t = setTimeout(() => ctl.abort(), timeoutMs);
-    try {
-      const res = await fetch(`https://www.youtube.com/youtubei/v1/${endpoint}?key=${YT_KEY}&prettyPrint=false`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json', 'User-Agent': UA['User-Agent']},
-        body: JSON.stringify({context: {client}, ...body}),
-        signal: ctl.signal,
-      });
-      if (res.status === 429) {
-        clearTimeout(t);
-        await sleep(2500);
-        continue;
-      }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return await res.json();
-    } catch (e) {
-      if (attempt >= 2) throw e;
-      await sleep(900 * (attempt + 1));
-    } finally {
-      clearTimeout(t);
-    }
-  }
+function decryptUrl(enc) {
+  const d = crypto.createDecipheriv('des-ecb', Buffer.from('38346591', 'utf8'), null);
+  d.setAutoPadding(true);
+  return d.update(Buffer.from(String(enc).trim(), 'base64'), undefined, 'utf8') + d.final('utf8');
 }
-
-// One flat candidate per result: title/artist/album, duration, biggest
-// thumbnail, and the videoId the player endpoint needs.
-function parseMusicItems(json) {
-  const out = [];
-  const sections = json?.contents?.tabbedSearchResultsRenderer?.tabs?.[0]
-    ?.tabRenderer?.content?.sectionListRenderer?.contents ?? [];
-  for (const s of sections) {
-    for (const c of s?.itemSectionRenderer?.contents ?? []) {
-      const it = c?.musicResponsiveListItemRenderer;
-      if (!it) continue;
-      const flex = it.flexColumns ?? [];
-      const titleRuns = flex[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs ?? [];
-      const title = titleRuns.map((r) => r?.text ?? '').join('').trim();
-      if (!title) continue;
-      const sub = ((flex[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs ?? [])
-        .map((r) => (r?.text ?? '').trim()).filter((t) => t && !SEP_RUN.has(t)));
-      const parts = sub.slice(1); // [Artist, Album?, Duration/Views?]
-      let durationSec = 0;
-      const meta = [];
-      for (const p of parts) {
-        const m = p.match(/^(\d{1,3}):(\d{2})(?::(\d{2}))?$/);
-        if (m) {
-          durationSec = m[3] ? (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]) : (+m[1]) * 60 + (+m[2]);
-        } else if (/plays|views|subscribers|audience|followers/i.test(p)) {
-          continue;
-        } else {
-          meta.push(p);
-        }
-      }
-      const vid = it?.overlay?.musicItemThumbnailOverlayRenderer?.content
-        ?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.videoId
-        ?? titleRuns.map((r) => r?.navigationEndpoint?.watchEndpoint?.videoId).find(Boolean);
-      const thumbs = it?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails ?? [];
-      const image = thumbs.slice().sort((a, b) => (b.width ?? 0) - (a.width ?? 0))[0]?.url;
-      if (!vid && !image) continue;
-      // credits = every credited party (collaborators split into their own
-      // runs); the scorer matches the artist against all of them.
-      out.push({videoId: vid, title, artist: meta[0] ?? '', album: meta.slice(1).join(' '),
-        credits: meta.join(' '), durationSec, image});
-    }
-  }
-  return out;
-}
-
-async function searchMusic(title, artist) {
-  // Pool every variant: result order shuffles run to run, and the right
-  // upload is sometimes only in variant 2 or 3. Dedupe, most-specific first.
-  const seen = new Set();
-  const items = [];
-  for (const q of queryVariants(title, artist)) {
-    try {
-      for (const it of parseMusicItems(await ytApi('search', MUSIC_CLIENT, {query: sanitizeQuery(q)}))) {
-        const key = it.videoId || `art:${it.image}`;
-        if (key && !seen.has(key)) { seen.add(key); items.push(it); }
-      }
-      if (items.length >= 25) break;
-    } catch { /* next variant */ }
-  }
-  return items;
-}
-
-async function audioForVideo(videoId) {
+function mediaFromDetails(d) {
   try {
-    const p = await ytApi('player', ANDROID_CLIENT, {videoId});
-    if (p?.playabilityStatus?.status !== 'OK') {
-      console.error(`[yt] player ${videoId}: ${p?.playabilityStatus?.status}`);
-      return undefined;
-    }
-    const fmts = ((p?.streamingData?.adaptiveFormats) ?? [])
-      .filter((f) => (f.mimeType ?? '').startsWith('audio/') && f.url);
-    if (!fmts.length) {
-      console.error(`[yt] player ${videoId}: no audio formats`);
-      return undefined;
-    }
-    fmts.sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
-    return fmts.find((f) => (f.mimeType ?? '').includes('audio/mp4'))?.url ?? fmts[0].url;
-  } catch (e) {
-    console.error(`[yt] player ${videoId}: ${String(e.message || e).slice(0, 120)}`);
-    return undefined;
-  }
-}
-
-// "Stateside + Zara Larsson" on Last.fm is just "Stateside" on YouTube
-// Music, with Zara in the credits. The core before a collab/feat marker is
-// what's required; the rest joins the artist pool instead of the title.
-function splitTitleCore(title) {
-  let core = String(title || ''), extra = '';
-  const plus = core.split(/\s+[+×✕]\s+/);
-  if (plus.length > 1) { core = plus[0]; extra += ' ' + plus.slice(1).join(' '); }
-  const feat = core.split(/\s*[([]\s*(?:feat\.?|ft\.?|featuring)\b/i);
-  if (feat.length > 1) { extra += ' ' + feat.slice(1).join(' '); core = feat[0]; }
-  else {
-    const f2 = core.split(/\s+(?:feat\.?|ft\.?|featuring)\b/i);
-    if (f2.length > 1) { extra += ' ' + f2.slice(1).join(' '); core = f2[0]; }
-  }
-  core = core.replace(/[([]\s*$/, '').trim();
-  if (!core) core = String(title || '');
-  return {core, extra};
+    if (!d?.encrypted_media_url) return d?.media_preview_url;
+    let url = decryptUrl(d.encrypted_media_url);
+    url = d['320kbps'] === 'true' ? url.replace('_96.mp4', '_320.mp4') : url.replace('_96.mp4', '_160.mp4');
+    return url;
+  } catch { return d?.media_preview_url; }
 }
 
 async function fetchBytes(url, cap = 8 * 1024 * 1024) {
@@ -415,41 +304,52 @@ function distinctHex(cols) {
   }
   return out;
 }
-// Track candidates need a videoId (audio comes from the player endpoint);
-// album candidates only need cover art.
+async function songDetailsByIds(ids) {
+  if (!ids.length) return [];
+  const data = await fetchJson(`${SD}${encodeURIComponent(ids.join(','))}`);
+  return ids.map((id) => data?.[id]).filter(Boolean).map((d) => ({
+    id: d.id, song: unesc(d.song), album: unesc(d.album),
+    singers: unesc(d.singers), primary_artists: unesc(d.primary_artists), music: unesc(d.music),
+    image: big500(d.image), media_url: mediaFromDetails(d),
+  }));
+}
 async function searchSongs(title, artist) {
-  return (await searchMusic(title, artist)).filter((c) => c.videoId);
+  let cands = [];
+  for (const q of queryVariants(title, artist)) {
+    const direct = await fetchJson(`${AC}${encodeURIComponent(sanitizeQuery(q))}`);
+    cands = direct?.songs?.data ?? [];
+    if (cands.length) break;
+  }
+  const detailed = await songDetailsByIds(cands.slice(0, 10).map((s) => s.id).filter(Boolean));
+  if (detailed.length) return detailed;
+  return cands.map((s) => ({song: unesc(s.title), album: unesc(s.album),
+    singers: unesc(s.more_info?.primary_artists ?? ''), primary_artists: '', music: '',
+    image: big500(s.image), media_url: undefined}));
 }
 async function searchAlbums(title, artist) {
-  return (await searchMusic(title, artist)).filter((c) => c.image)
-    .map((c) => ({title: c.title, artist: c.artist, credits: c.credits, image: c.image}));
+  let albums = [];
+  for (const q of queryVariants(title, artist)) {
+    const direct = await fetchJson(`${AC}${encodeURIComponent(sanitizeQuery(q))}`);
+    albums = direct?.albums?.data ?? [];
+    if (albums.length) break;
+  }
+  return albums.map((a) => ({title: unesc(a.title),
+    artist: unesc(a.subtitle ?? a.music ?? ''), image: big500(a.image)}));
 }
 const DERIV = new Set(['karaoke','instrumental','tribute','cover','remix','sped','slowed','reverb','8d','lofi']);
 function scoreSong(wantTitle, wantArtist, wantAlbum, cand) {
-  const {core, extra} = splitTitleCore(wantTitle);
-  const tw = words(core), cw = words(cand.title);
+  const tw = words(wantTitle), cw = words(cand.song || cand.title);
   if (!tw.length) return 0;
   if (tw.filter((w) => cw.includes(w)).length / tw.length < 1) return 0;
-  const hay = words(cand.credits ?? cand.artist);
+  const hay = words([cand.singers, cand.primary_artists, cand.music].filter(Boolean).join(' '));
   const aw = words(wantArtist);
   const artistHit = aw.length ? aw.filter((w) => hay.includes(w)).length / aw.length : 0;
-  // The collab/feat tail must show up somewhere (title or credits), or a
-  // same-artist wrong song with a one-word core ("A Feat of Clay" → "A Day")
-  // would slip through the shortened gate.
-  const extraW = words(extra);
-  if (extraW.length) {
-    const pool = new Set([...cw, ...hay]);
-    const cov = extraW.filter((w) => pool.has(w)).length / extraW.length;
-    if (cov < 0.5) return 0.2;
-  }
   const a1 = words(wantAlbum), a2 = words(cand.album);
   const albumHit = wantAlbum && a1.length ? a1.filter((w) => a2.includes(w)).length / a1.length : 0;
   let score = 0.5 + artistHit * 0.28 + albumHit * 0.22;
   const wantW = new Set(tw);
   if (cw.some((w) => !wantW.has(w) && DERIV.has(w))) score -= 0.4;
   score -= Math.min(0.12, Math.max(0, cw.length - tw.length - 2) * 0.02);
-  // Skip absurdly long uploads (mixes, loops) unless the title asks for one.
-  if ((cand.durationSec ?? 0) > 900 && !/mix|loop|hour|sleep/i.test(wantTitle)) score -= 0.3;
   return score;
 }
 
@@ -474,35 +374,20 @@ async function enrich(data, onStage) {
     const t = data.topTracks[i];
     try {
       const list = await searchSongs(t.title, t.artist);
-      const ranked = list
+      const ranked = list.slice(0, 15)
         .map((c) => ({c, s: scoreSong(t.title, t.artist, t.album, c)}))
         .filter((x) => x.s >= 0.6)
         .sort((a, b) => b.s - a.s);
       const pick = ranked.find(({c}) => !c.image || claimArt(c.image, t.album)) ?? ranked[0] ?? null;
       if (pick) {
         if (pick.c.image) t.art = pick.c.image;
-        // Audio costs one player call per candidate: only the chapters the
-        // mixtape actually plays (first 12) get it, best match first.
-        if (i < 12) {
-          for (const cand of ranked.slice(0, 3)) {
-            if (!cand.c.videoId) continue;
-            try {
-              const url = await audioForVideo(cand.c.videoId);
-              if (url) { t.audio = url; break; }
-            } catch { /* next candidate */ }
-            await sleep(400);
-          }
-          if (!t.audio) console.error(`[yt] no audio: ${t.title} — ${t.artist}`);
-        }
+        if (pick.c.media_url && i < 12) t.audio = pick.c.media_url;
       }
       if (!t.art && t.lfmImage) {
         t.art = t.lfmImage;
         claimArt(t.lfmImage, t.album);
       }
-    } catch (e) {
-      if (!t.art && t.lfmImage) t.art = t.lfmImage;
-      console.error(`[yt] search failed: ${t.title} — ${t.artist} (${String(e.message || e).slice(0, 100)})`);
-    }
+    } catch { if (!t.art && t.lfmImage) t.art = t.lfmImage; }
     tick();
   }
   for (let i = 0; i < data.topAlbums.length; i++) {
@@ -513,7 +398,7 @@ async function enrich(data, onStage) {
       const hits = cands.filter((c) => {
         const cw = words(c.title);
         return tw.length > 0 && tw.every((w) => cw.includes(w)) &&
-          (aw.length ? aw.some((w) => words(c.credits ?? c.artist).includes(w)) : true);
+          (aw.length ? aw.some((w) => words(c.artist).includes(w)) : true);
       });
       const hit = hits.find((c) => !c.image || claimArt(c.image, a.title)) ?? hits[0];
       a.art = hit?.image ?? a.lfmImage;
@@ -590,7 +475,7 @@ const inflight = new Map(); // key -> Promise
 const listeners = new Map(); // key -> Set<send> for live SSE stage events
 // Bump when the payload shape grows (palette, …) so older cached payloads
 // never serve: they would render with missing features.
-const CACHE_V = 'yt1';
+const CACHE_V = 'pal2';
 const cacheKey = (user, period) => `${user.toLowerCase()}|${period}|${CACHE_V}`;
 const TTL = 30 * 60 * 1000;
 const PERIODS = new Set(['12month']);
@@ -637,7 +522,7 @@ const server = createServer(async (req, res) => {
     }
     if (u.pathname === '/api/img') {
       const target = u.searchParams.get('u') || '';
-      const okHost = /^https:\/\/(lastfm-img\.freetls\.fastly\.net|lastfm\.freetls\.fastly\.net|cdn[0-9]*\.last\.fm|lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|i\.ytimg\.com)/;
+      const okHost = /^https:\/\/(c\.saavncdn\.com|www\.jiosaavn\.com|lastfm-img\.freetls\.fastly\.net|lastfm\.freetls\.fastly\.net|cdn[0-9]*\.last\.fm)/;
       if (!okHost.test(target)) { res.writeHead(400); res.end('bad host'); return; }
       const ctl = new AbortController();
       const t = setTimeout(() => ctl.abort(), 20000);
@@ -650,41 +535,6 @@ const server = createServer(async (req, res) => {
         res.end(buf);
       } catch { res.writeHead(502); res.end('fetch failed'); }
       finally { clearTimeout(t); }
-      return;
-    }
-    // Audio must be same-IP + Range-requested: the browser's media element
-    // always sends Range, so forward it and stream the upstream reply back.
-    if (u.pathname === '/api/audio') {
-      const target = u.searchParams.get('u') || '';
-      if (!/^https:\/\/[a-z0-9-]+\.googlevideo\.com\//.test(target)) {
-        res.writeHead(400, {'Content-Type': 'text/plain'}); res.end('bad host'); return;
-      }
-      const ctl = new AbortController();
-      const t = setTimeout(() => ctl.abort(), 30000);
-      try {
-        const r = await fetch(target, {
-          headers: {'User-Agent': UA['User-Agent'], Range: req.headers.range || 'bytes=0-'},
-          signal: ctl.signal,
-        });
-        const ctype = r.headers.get('content-type') || '';
-        if (!r.ok || !ctype.startsWith('audio/')) throw new Error('bad audio');
-        const head = {
-          'Content-Type': ctype,
-          'Accept-Ranges': 'bytes',
-          'Cache-Control': 'private, max-age=300',
-        };
-        for (const h of ['content-range', 'content-length']) {
-          const v = r.headers.get(h);
-          if (v) head[h === 'content-range' ? 'Content-Range' : 'Content-Length'] = v;
-        }
-        res.writeHead(r.status, head);
-        Readable.fromWeb(r.body).pipe(res);
-      } catch {
-        if (!res.headersSent) { res.writeHead(502, {'Content-Type': 'text/plain'}); res.end('fetch failed'); }
-        else res.end();
-      } finally {
-        clearTimeout(t);
-      }
       return;
     }
     if (u.pathname === '/api/wrapped') {
