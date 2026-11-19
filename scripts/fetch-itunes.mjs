@@ -189,9 +189,9 @@ async function main() {
           dl(best.image, artPath);
           if (existsSync(artPath)) t.art = `art/track-${i}.jpg`;
         }
-        // Feature scope: the first 12 tracks get previews (the film's
-        // mixtape plays roughly one clip per chapter); the rest get art only.
-        if (i < 12 && (!t.audio || !existsSync(`public/${t.audio}`) || FORCE_AUDIO)) {
+        // Previews arrive inline, so every matched track gets one (the film's
+        // mixtape plays roughly one clip per chapter; the rest are spare).
+        if (!t.audio || !existsSync(`public/${t.audio}`) || FORCE_AUDIO) {
           const sounding = [best, ...ranked.slice(0, 3).map((x) => x.c)].find((c) => c.audio);
           if (sounding) {
             const dest = `public/audio/track-${i}.m4a`;

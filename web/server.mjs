@@ -416,50 +416,69 @@ async function enrich(data, onStage) {
     }
     return usedArt.get(url) === album;
   };
+  // Pass 1 — searches run 5-wide in parallel; pass 2 claims art sequentially
+  // in chart order so ties resolve deterministically, exactly as before.
+  const failures = [];
+  const rankedAll = await mapLimited(
+    data.topTracks,
+    async (t) => {
+      const r = await searchSongs(t.title, t.artist).then(
+        (list) => list
+          .map((c) => ({c, s: scoreSong(t.title, t.artist, t.album, c)}))
+          .filter((x) => x.s >= 0.6)
+          .sort((a, b) => b.s - a.s),
+        (e) => {
+          failures.push(`${t.title} — ${t.artist} (${String(e.message || e).slice(0, 100)})`);
+          return [];
+        },
+      );
+      tick();
+      return r;
+    },
+    {batch: 5, pause: 150},
+  );
   for (let i = 0; i < data.topTracks.length; i++) {
     const t = data.topTracks[i];
-    try {
-      const list = await searchSongs(t.title, t.artist);
-      const ranked = list
-        .map((c) => ({c, s: scoreSong(t.title, t.artist, t.album, c)}))
-        .filter((x) => x.s >= 0.6)
-        .sort((a, b) => b.s - a.s);
-      const pick = ranked.find(({c}) => !c.image || claimArt(c.image, t.album)) ?? ranked[0] ?? null;
-      if (pick) {
-        if (pick.c.image) t.art = pick.c.image;
-        // Preview URLs arrive inline with search results: the chapters the
-        // mixtape actually plays (first 12) take the best match that has one.
-        if (i < 12) {
-          const sounding = [pick, ...ranked.slice(0, 3)].find(({c}) => c.audio);
-          if (sounding) t.audio = sounding.c.audio;
-          else console.error(`[itunes] no audio: ${t.title} — ${t.artist}`);
-        }
-      }
-      if (!t.art && t.lfmImage) {
-        t.art = t.lfmImage;
-        claimArt(t.lfmImage, t.album);
-      }
-    } catch (e) {
-      if (!t.art && t.lfmImage) t.art = t.lfmImage;
-      console.error(`[itunes] search failed: ${t.title} — ${t.artist} (${String(e.message || e).slice(0, 100)})`);
+    const ranked = rankedAll[i] ?? [];
+    const pick = ranked.find(({c}) => !c.image || claimArt(c.image, t.album)) ?? ranked[0] ?? null;
+    if (pick) {
+      if (pick.c.image) t.art = pick.c.image;
+      // Preview URLs arrive inline with search results, so every matched
+      // track takes the best candidate that has one (no extra calls).
+      const sounding = [pick, ...ranked.slice(0, 3)].find(({c}) => c.audio);
+      if (sounding) t.audio = sounding.c.audio;
+      else console.error(`[itunes] no audio: ${t.title} — ${t.artist}`);
     }
-    tick();
+    if (!t.art && t.lfmImage) {
+      t.art = t.lfmImage;
+      claimArt(t.lfmImage, t.album);
+    }
   }
+  for (const f of failures) console.error(`[itunes] search failed: ${f}`);
+  const albumHits = await mapLimited(
+    data.topAlbums,
+    async (a) => {
+      const cands = await searchAlbums(a.title, a.artist).then(
+        (r) => r,
+        () => [],
+      );
+      tick();
+      return cands;
+    },
+    {batch: 5, pause: 150},
+  );
   for (let i = 0; i < data.topAlbums.length; i++) {
     const a = data.topAlbums[i];
-    try {
-      const cands = await searchAlbums(a.title, a.artist);
-      const aw = words(a.artist), tw = words(a.title);
-      const hits = cands.filter((c) => {
-        const cw = words(`${c.title} ${c.version ?? ''}`);
-        return tw.length > 0 && tw.every((w) => cw.includes(w)) &&
-          (aw.length ? aw.some((w) => words(c.credits ?? c.artist).includes(w)) : true);
-      });
-      const hit = hits.find((c) => !c.image || claimArt(c.image, a.title)) ?? hits[0];
-      a.art = hit?.image ?? a.lfmImage;
-      if (a.art) claimArt(a.art, a.title);
-    } catch { a.art = a.lfmImage; }
-    tick();
+    const cands = albumHits[i] ?? [];
+    const aw = words(a.artist), tw = words(a.title);
+    const hits = cands.filter((c) => {
+      const cw = words(`${c.title} ${c.version ?? ''}`);
+      return tw.length > 0 && tw.every((w) => cw.includes(w)) &&
+        (aw.length ? aw.some((w) => words(c.credits ?? c.artist).includes(w)) : true);
+    });
+    const hit = hits.find((c) => !c.image || claimArt(c.image, a.title)) ?? hits[0];
+    a.art = hit?.image ?? a.lfmImage;
+    if (a.art) claimArt(a.art, a.title);
   }
   for (const a of data.topArtists) {
     const name = words(a.name);
